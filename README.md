@@ -87,6 +87,11 @@ Nothing extra has to be installed on the computer: the stream is received and de
 If the phone is off or the stream drops, the app keeps retrying every few seconds and continues as soon as the phone
 streams again. Exposure and focus are set in the phone app.
 
+When the picture falls more than half a second behind the phone, e.g. after a Wi-Fi dropout or because the computer
+decodes slower than the phone sends, the app skips ahead to the next key frame instead of slowly catching up. Set the
+phone app's key frame interval to 1–2 seconds if it has one: the shorter it is, the sooner the picture is live again.
+For drawing, 15 fps is plenty and halves the work of decoding.
+
 ---
 
 ## Usage in detail
@@ -191,7 +196,9 @@ are stored there in plain text. The local model's Python environment lives next 
 
 Rust + [egui](https://github.com/emilk/egui) (eframe). Cameras are read directly through V4L2 (MJPEG and YUYV); the
 phone stream is received with [retina](https://github.com/scottlamb/retina) (RTSP) and decoded with
-[OpenH264](https://github.com/cisco/openh264), which cargo builds from source along with the app. Decoding,
+[OpenH264](https://github.com/cisco/openh264), which cargo builds from source along with the app. Its SIMD code
+needs the assembler nasm; `.cargo/nasm.sh` uses the system's, or else builds nasm once into `~/.cache/overheadcamera`
+(this needs internet on the first build; without, OpenH264 is built without it and decodes about a third slower). Decoding,
 stacking and the perspective correction + enhancement each run on their own threads, so the interface stays smooth
 even with 4K input.
 
