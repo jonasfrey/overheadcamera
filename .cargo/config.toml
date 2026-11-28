@@ -1,0 +1,5 @@
+# OpenH264 (decoding the phone stream) assembles its SIMD code with nasm, which makes decoding
+# about 1.5× faster; without nasm it is silently built without. The script runs the system's nasm,
+# or builds one once, so nothing has to be installed. An `NASM` set in the environment wins.
+[env]
+NASM = { value = ".cargo/nasm.sh", relative = true }

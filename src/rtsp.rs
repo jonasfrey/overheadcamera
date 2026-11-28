@@ -36,6 +36,10 @@ const FIRST_FRAME_TIMEOUT: Duration = Duration::from_secs(15);
 const STALL_TIMEOUT: Duration = Duration::from_secs(5);
 /// How often waiting on the network checks whether the capture was stopped.
 const STOP_POLL: Duration = Duration::from_millis(200);
+/// Once the picture is this far behind the stream, decoding skips ahead to the next key frame.
+const MAX_LAG: Duration = Duration::from_millis(500);
+/// How much slower per second the stream's clock may run than ours without counting as lag.
+const CLOCK_DRIFT: f64 = 1e-3;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -214,6 +218,7 @@ async fn receive(
     let mut synced = false;
     let mut decode_error = None;
     let mut size = None;
+    let mut lag = Lag::new();
     loop {
         let item = bounded(frames.next(), deadline, stop, || match &decode_error {
             Some(e) => format!("The video from {host} could not be decoded ({e})."),
@@ -226,6 +231,10 @@ async fn receive(
             Some(Err(e)) => return Err(failed(&e, settings)),
             None => return Err(Ended::Failed(format!("{host} stopped streaming."))),
         };
+        let late = lag.of(
+            started.elapsed().as_secs_f64(),
+            frame.timestamp().elapsed_secs(),
+        );
         if paused.load(Ordering::Relaxed) {
             // Decoding is most of the work. Skipping it breaks the chain of frames that depend
             // on each other, so decoding resumes at the next key frame.
@@ -233,8 +242,17 @@ async fn receive(
             deadline = Instant::now() + STALL_TIMEOUT;
             continue;
         }
+        if synced && late > MAX_LAG.as_secs_f64() {
+            // Decoding the backlog would show old pictures until it caught up, if it can at all.
+            // Skipping it costs next to nothing.
+            synced = false;
+        }
         synced |= frame.is_random_access_point();
         if !synced {
+            if size.is_some() {
+                // Only waiting for a key frame after pausing or skipping; the stream is fine.
+                deadline = Instant::now() + STALL_TIMEOUT;
+            }
             continue;
         }
         let raw = match decoder.decode(frame.data()) {
@@ -270,6 +288,44 @@ async fn receive(
             Ok(()) | Err(TrySendError::Full(_)) => {}
             Err(TrySendError::Disconnected(_)) => return Ok(()),
         }
+    }
+}
+
+/// How far behind the stream frames arrive, judged by their capture times.
+///
+/// TCP loses nothing and H.264 frames build on each other, so frames can't simply be dropped when
+/// decoding, or the Wi-Fi after a dropout, falls behind. Without skipping ahead, the backlog would
+/// delay the picture for good whenever decoding isn't fast enough to catch up.
+struct Lag {
+    /// Arrival minus capture time of the most prompt frame, in seconds: the delay of a live frame.
+    live: f64,
+    /// Arrival and capture time of the previous frame.
+    last: (f64, f64),
+}
+
+impl Lag {
+    fn new() -> Self {
+        Self {
+            live: f64::INFINITY,
+            last: (f64::NEG_INFINITY, f64::NEG_INFINITY),
+        }
+    }
+
+    /// Seconds by which a frame captured at `captured` (stream time) and arriving at `arrived`
+    /// (our time) is later than a live one.
+    fn of(&mut self, arrived: f64, captured: f64) -> f64 {
+        let delay = arrived - captured;
+        let (last_arrived, last_captured) = self.last;
+        // Frames with B-frames go back a little, in decoding order.
+        self.live = if captured < last_captured - 1.0 {
+            // The stream's clock went back, e.g. the camera app restarted its encoder.
+            delay
+        } else {
+            // Clocks that run at slightly different speeds would add up to a lag otherwise.
+            (self.live + (arrived - last_arrived) * CLOCK_DRIFT).min(delay)
+        };
+        self.last = (arrived, captured);
+        delay - self.live
     }
 }
 
@@ -360,6 +416,40 @@ mod tests {
         let raw = pack_i420(&YUVSlices::new((&y, &u, &v), (4, 2), (8, 4, 4)));
         assert_eq!((raw.width, raw.height, raw.bytes_per_line), (4, 2, 4));
         assert_eq!(raw.data, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+    }
+
+    #[test]
+    fn lag_counts_the_backlog_after_a_dropout() {
+        let mut lag = Lag::new();
+        // 30 fps, 0.2 s from capture to arrival, every third frame 20 ms later.
+        for i in 0..30 {
+            let captured = i as f64 / 30.0;
+            let jitter = if i % 3 == 0 { 0.02 } else { 0.0 };
+            assert!(lag.of(captured + 0.2 + jitter, captured) < 0.03);
+        }
+        // The Wi-Fi drops out for 2 s, then the queued frames arrive at once, with a B-frame
+        // (captured before the frame decoded ahead of it).
+        for (captured, expected) in [(1.0, 2.0), (1.1, 1.9), (1.067, 1.933)] {
+            let late = lag.of(3.2, captured);
+            assert!((late - expected).abs() < 0.01, "{late}");
+        }
+    }
+
+    #[test]
+    fn lag_ignores_clock_drift() {
+        // The stream's clock runs 0.05 % slow: 1.8 s apart after an hour.
+        let mut lag = Lag::new();
+        for i in 0..=3600 * 30 {
+            let t = i as f64 / 30.0;
+            assert!(lag.of(t + 0.2, t * (1.0 - 5e-4)) < 1e-6);
+        }
+    }
+
+    #[test]
+    fn lag_starts_over_when_the_stream_clock_goes_back() {
+        let mut lag = Lag::new();
+        assert_eq!(lag.of(60.2, 60.0), 0.0);
+        assert_eq!(lag.of(60.3, 0.1), 0.0);
     }
 
     #[test]
