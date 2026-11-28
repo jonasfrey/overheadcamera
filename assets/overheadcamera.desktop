@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Overhead Camera
+GenericName=Sketch Scanner
+Comment=Live scanner for paper sketches: an overhead webcam or phone, straightened and cleaned up
+Exec=overheadcamera
+Icon=overheadcamera
+Terminal=false
+Categories=Graphics;Scanning;
+Keywords=scanner;scan;webcam;camera;sketch;drawing;paper;document;
+StartupWMClass=overheadcamera
+StartupNotify=true

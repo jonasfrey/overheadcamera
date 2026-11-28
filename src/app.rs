@@ -17,6 +17,7 @@ use eframe::egui::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    autostart,
     camera::{Capture, ControlKind, Controls, DeviceInfo, Mode, list_devices},
     detect::{detect_sheet, order_corners},
     enhance::{ColorMode, EnhanceSettings},
@@ -77,6 +78,8 @@ struct Settings {
     /// Use the RTSP stream (e.g. the phone) instead of a USB camera.
     use_stream: bool,
     stream: StreamSettings,
+    /// The connections used so far, latest first: the phone's address changes with the network.
+    saved_streams: Vec<StreamSettings>,
     corners: [[f32; 2]; 4],
     /// Corners per source, so switching between e.g. the overhead camera and the phone keeps both.
     corners_by_source: BTreeMap<String, [[f32; 2]; 4]>,
@@ -102,6 +105,7 @@ impl Default for Settings {
             camera_controls: BTreeMap::new(),
             use_stream: false,
             stream: StreamSettings::default(),
+            saved_streams: Vec::new(),
             corners: DEFAULT_CORNERS,
             corners_by_source: BTreeMap::new(),
             orientation: FrameOrientation::default(),
@@ -398,14 +402,22 @@ pub struct OverheadApp {
     jobs_tx: Sender<JobResult>,
     jobs_rx: Receiver<JobResult>,
     clipboard: Arc<Mutex<Option<arboard::Clipboard>>>,
+    /// Whether the app starts at login. Kept in the autostart entry, not in `Settings`, so that
+    /// removing it elsewhere (e.g. in GNOME Tweaks) is seen on the next start.
+    autostart: bool,
 }
 
 impl OverheadApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        let settings: Settings = cc
+        let mut settings: Settings = cc
             .storage
             .and_then(|s| eframe::get_value(s, eframe::APP_KEY))
             .unwrap_or_default();
+        // Don't lose the URL in use when it is typed over, also if it was entered before there
+        // was a list.
+        if settings.saved_streams.is_empty() {
+            settings.stream.remember_in(&mut settings.saved_streams);
+        }
         let pipeline = Pipeline::new(
             cc.egui_ctx.clone(),
             process_settings(&settings),
@@ -439,6 +451,7 @@ impl OverheadApp {
             jobs_tx,
             jobs_rx,
             clipboard: Arc::new(Mutex::new(None)),
+            autostart: autostart::is_enabled(),
         };
         app.pipeline.set_orientation(app.settings.orientation, None);
         app.rescan_devices();
@@ -929,6 +942,9 @@ impl OverheadApp {
         egui::CollapsingHeader::new(RichText::new("Inference").strong())
             .default_open(true)
             .show(ui, |ui| self.inference_section(ui));
+        egui::CollapsingHeader::new(RichText::new("Startup").strong())
+            .default_open(true)
+            .show(ui, |ui| self.startup_section(ui));
     }
 
     fn camera_section(&mut self, ui: &mut Ui) {
@@ -1054,23 +1070,66 @@ impl OverheadApp {
 
     fn stream_ui(&mut self, ui: &mut Ui) {
         let mut submit = false;
+        let (mut pick, mut forget) = (None, None);
         let field_width = ui.available_width() - 140.0;
         egui::Grid::new("stream").num_columns(2).show(ui, |ui| {
             let draft = &mut self.stream_draft;
-            let mut field = |ui: &mut Ui, label: &str, value: &mut String, password: bool| {
-                ui.label(label);
+            let saved = &self.settings.saved_streams;
+            let mut field = |ui: &mut Ui, value: &mut String, password: bool| {
                 let response = ui.add(
                     egui::TextEdit::singleline(value)
                         .password(password)
                         .desired_width(field_width),
                 );
                 submit |= response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-                ui.end_row();
             };
-            field(ui, "URL", &mut draft.url, false);
-            field(ui, "Username", &mut draft.username, false);
-            field(ui, "Password", &mut draft.password, true);
+            ui.label("URL");
+            // In one cell: a grid only lets the widgets in its last column take the free width.
+            ui.horizontal(|ui| {
+                field(ui, &mut draft.url, false);
+                if saved.is_empty() {
+                    return;
+                }
+                let current = draft.url.trim();
+                ComboBox::from_id_salt("saved urls")
+                    .width(0.0)
+                    .selected_text("")
+                    .show_ui(ui, |ui| {
+                        for (i, stream) in saved.iter().enumerate() {
+                            ui.horizontal(|ui| {
+                                if ui
+                                    .small_button("×")
+                                    .on_hover_text("Forget this URL")
+                                    .clicked()
+                                {
+                                    forget = Some(i);
+                                }
+                                if ui
+                                    .selectable_label(stream.url == current, &stream.url)
+                                    .clicked()
+                                {
+                                    pick = Some(i);
+                                }
+                            });
+                        }
+                    })
+                    .response
+                    .on_hover_text("Saved URLs: pick one to connect to it");
+            });
+            ui.end_row();
+            ui.label("Username");
+            field(ui, &mut draft.username, false);
+            ui.end_row();
+            ui.label("Password");
+            field(ui, &mut draft.password, true);
+            ui.end_row();
         });
+        if let Some(i) = forget {
+            self.settings.saved_streams.remove(i);
+        } else if let Some(i) = pick {
+            self.stream_draft = self.settings.saved_streams[i].clone();
+            submit = true;
+        }
         let changed = self.stream_draft != self.settings.stream;
         let connected = self.capture.is_some();
         let mut disconnect = false;
@@ -1093,6 +1152,8 @@ impl OverheadApp {
             }
         });
         if submit {
+            self.stream_draft
+                .remember_in(&mut self.settings.saved_streams);
             self.settings.stream = self.stream_draft.clone();
             self.start_stream();
         } else if disconnect {
@@ -1415,6 +1476,23 @@ impl OverheadApp {
             ))
             .weak(),
         );
+    }
+
+    fn startup_section(&mut self, ui: &mut Ui) {
+        let mut on = self.autostart;
+        let response = ui
+            .checkbox(&mut on, "Start when I log in")
+            .on_hover_ui(|ui| {
+                let program = autostart::program().map_or_else(|e| e, |p| p.display().to_string());
+                let entry = autostart::entry_path().map_or_else(String::new, |p| p.display().to_string());
+                ui.label(format!("Starts {program}, through {entry}"));
+            });
+        if response.changed() {
+            match autostart::set_enabled(on) {
+                Ok(()) => self.autostart = on,
+                Err(e) => self.set_status(format!("Could not change the autostart: {e}"), true),
+            }
+        }
     }
 
     fn inference_section(&mut self, ui: &mut Ui) {

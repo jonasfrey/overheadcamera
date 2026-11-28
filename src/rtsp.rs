@@ -66,6 +66,23 @@ impl StreamSettings {
             .map_or(authority, |(_, host)| host)
     }
 
+    /// Puts these settings first in `saved`, the connections to choose from again. Each URL is
+    /// listed once, with the login it was last used with. URLs that can't work are left out.
+    pub fn remember_in(&self, saved: &mut Vec<Self>) {
+        if self.target().is_err() {
+            return;
+        }
+        let url = self.url.trim();
+        saved.retain(|s| s.url != url);
+        saved.insert(
+            0,
+            Self {
+                url: url.into(),
+                ..self.clone()
+            },
+        );
+    }
+
     /// The URL without credentials (retina refuses those) and the login: from the username and
     /// password fields, or else from the URL.
     fn target(&self) -> Result<(Url, Option<Credentials>), String> {
@@ -374,6 +391,34 @@ mod tests {
         assert!(s.target().unwrap().1.is_none());
         s.url = "http://phone.local/live".into();
         assert!(s.target().is_err());
+    }
+
+    #[test]
+    fn saved_connections_list_each_url_once_with_the_latest_first() {
+        let stream = |url: &str, username: &str| StreamSettings {
+            url: url.into(),
+            username: username.into(),
+            password: String::new(),
+        };
+        let mut saved = Vec::new();
+        stream("rtsp://192.168.1.52:8554/live", "me").remember_in(&mut saved);
+        stream("rtsp://172.20.10.2:8554/live", "me").remember_in(&mut saved);
+
+        // Used again, also with stray spaces: moves up and keeps the new login.
+        stream(" rtsp://192.168.1.52:8554/live ", "other").remember_in(&mut saved);
+        assert_eq!(
+            saved,
+            [
+                stream("rtsp://192.168.1.52:8554/live", "other"),
+                stream("rtsp://172.20.10.2:8554/live", "me"),
+            ]
+        );
+
+        // These could never connect, so they don't clutter the list.
+        for url in ["", "192.168.1.52:8554/live", "http://phone.local/live"] {
+            stream(url, "me").remember_in(&mut saved);
+        }
+        assert_eq!(saved.len(), 2);
     }
 
     #[test]

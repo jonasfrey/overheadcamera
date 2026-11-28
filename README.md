@@ -57,11 +57,20 @@ cd overheadcamera
 cargo run --release
 ```
 
-or install it as the command `overheadcamera`:
+or install it, so that it shows up in the app menu (press Super and type *overhead*) and as the command
+`overheadcamera`:
 
 ```sh
-cargo install --path .
+./install.sh               # run it again to update
+./install.sh --uninstall   # settings and sketches are kept
 ```
+
+This puts the program into `~/.local/bin`, an entry into `~/.local/share/applications` and the icon into
+`~/.local/share/icons`. No root rights are needed.
+
+To have the app open whenever you log in, tick *Start when I log in* under *Startup* in the app. This adds
+`~/.config/autostart/overheadcamera.desktop`. It starts the program you ticked it in; `./install.sh` points it at the
+installed one.
 
 ### Tips for a good picture
 
@@ -83,6 +92,9 @@ Nothing extra has to be installed on the computer: the stream is received and de
 1. Start the RTSP server in the phone app (phone and computer in the same Wi‑Fi).
 2. In Overhead Camera, pick *Phone / network stream (RTSP)* as the camera, enter the URL, username and password shown
    in the phone app, and press *Connect*.
+
+The phone's address changes with the network (hotspot, office, home). Every URL you connect to is saved with its login:
+pick it again from the arrow next to the URL field instead of retyping it, and remove old ones with its *×*.
 
 If the phone is off or the stream drops, the app keeps retrying every few seconds and continues as soon as the phone
 streams again. Exposure and focus are set in the phone app.
@@ -168,6 +180,7 @@ even with 4K input.
 | file | purpose |
 |---|---|
 | `src/main.rs` | window setup |
+| `src/autostart.rs` | start at login (XDG autostart entry) |
 | `src/app.rs` | egui UI |
 | `src/camera.rs` | device/mode discovery, capture thread, camera controls |
 | `src/rtsp.rs` | phone / RTSP source: RTSP session, H.264 decoding, reconnects |
