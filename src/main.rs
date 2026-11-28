@@ -15,7 +15,20 @@ mod warp;
 
 use eframe::egui;
 
+/// Most workers the image processing gets. One per CPU thread, rayon's default, only burns CPU on
+/// a machine with many of them: the loops over a frame take a few milliseconds each, too short
+/// for waking that many threads to pay off. With 32, the same pictures cost 6 cores instead of 2.4.
+const MAX_WORKERS: usize = 8;
+
 fn main() -> eframe::Result {
+    // An explicit `RAYON_NUM_THREADS` still wins.
+    if std::env::var_os("RAYON_NUM_THREADS").is_none() {
+        let cpus = std::thread::available_parallelism().map_or(MAX_WORKERS, |n| n.get());
+        let _ = rayon::ThreadPoolBuilder::new()
+            .num_threads(cpus.min(MAX_WORKERS))
+            .build_global();
+    }
+
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Overhead Camera")
