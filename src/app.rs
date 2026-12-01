@@ -28,7 +28,7 @@ use crate::{
     },
     pipeline::{Pipeline, ProcessSettings},
     rtsp::{self, StreamSettings},
-    sheet::{MAX_OUTPUT_SIDE, Orientation, Paper, SheetSettings},
+    sheet::{MAX_OUTPUT_SIDE, Orientation, Paper, SheetSettings, quad_size},
     warp::Interpolation,
 };
 
@@ -367,6 +367,14 @@ impl ZoomPan {
     }
 }
 
+#[derive(Clone, Copy)]
+enum CropDrag {
+    /// A corner, and the offset from the pointer to it at grab time.
+    Corner(usize, Vec2),
+    /// The whole outline: the corners and the (unclamped, normalized) pointer at grab time.
+    Outline([[f32; 2]; 4], [f32; 2]),
+}
+
 pub struct OverheadApp {
     settings: Settings,
     pipeline: Pipeline,
@@ -384,8 +392,8 @@ pub struct OverheadApp {
     frozen: bool,
     /// Input time of the last frame shown; see `logic`.
     shown_time: f64,
-    /// Corner being dragged and the offset from the pointer to the corner at grab time.
-    drag: Option<(usize, Vec2)>,
+    /// What the left drag in the camera view moves.
+    drag: Option<CropDrag>,
     selected_corner: Option<usize>,
     /// Corners right-clicked so far for a new sheet outline; the old outline stays in use until
     /// the fourth one.
@@ -1389,9 +1397,10 @@ impl OverheadApp {
         ui.label(
             RichText::new(
                 "Right-click the four sheet corners in the camera view, in any order, or drag the \
-                 corner handles. Click a handle, then use the arrow keys for pixel-precise \
-                 placement (Shift = 10 px). The blue edge is the top. Scroll to zoom, drag to \
-                 pan, double-click to see the whole image.",
+                 corner handles. Drag inside the outline to move it as a whole. Click a handle, \
+                 then use the arrow keys for pixel-precise placement (Shift = 10 px). The blue \
+                 edge is the top. Scroll to zoom, drag outside the outline (or with the middle \
+                 button) to pan, double-click to see the whole image.",
             )
             .weak(),
         );
@@ -1968,18 +1977,28 @@ impl OverheadApp {
         };
         let size = tex.size_vec2();
 
-        // A left drag that starts on a corner handle moves the corner; any other drag pans.
+        // A left drag that starts on a corner handle moves the corner, one that starts within the
+        // outline moves the outline; any other drag pans.
         if response.drag_started() {
             let img_rect = self.camera_zoom.image_rect(rect, size);
-            let pts = self.settings.corners.map(|c| to_screen(img_rect, c));
+            let corners = self.settings.corners;
+            let pts = corners.map(|c| to_screen(img_rect, c));
             let origin = ui.input(|i| i.pointer.press_origin());
             self.drag = origin
                 .filter(|_| {
                     self.placing.is_empty() && response.drag_started_by(PointerButton::Primary)
                 })
-                .and_then(|o| nearest_corner(&pts, o).map(|i| (i, pts[i] - o)));
-            if let Some((i, _)) = self.drag {
-                self.selected_corner = Some(i);
+                .and_then(|o| match nearest_corner(&pts, o) {
+                    Some(i) => Some(CropDrag::Corner(i, pts[i] - o)),
+                    None => inside(&pts, o).then(|| {
+                        let grab = (o - img_rect.min) / img_rect.size();
+                        CropDrag::Outline(corners, [grab.x, grab.y])
+                    }),
+                });
+            match self.drag {
+                Some(CropDrag::Corner(i, _)) => self.selected_corner = Some(i),
+                Some(CropDrag::Outline(..)) => self.selected_corner = None,
+                None => {}
             }
         }
         let panning = response.dragged()
@@ -2003,9 +2022,17 @@ impl OverheadApp {
         );
 
         if response.dragged()
-            && let (Some((i, offset)), Some(pos)) = (self.drag, response.interact_pointer_pos())
+            && let (Some(drag), Some(pos)) = (self.drag, response.interact_pointer_pos())
         {
-            self.settings.corners[i] = to_norm(img_rect, pos + offset);
+            match drag {
+                CropDrag::Corner(i, offset) => {
+                    self.settings.corners[i] = to_norm(img_rect, pos + offset);
+                }
+                CropDrag::Outline(start, [gx, gy]) => {
+                    let n = (pos - img_rect.min) / img_rect.size();
+                    self.settings.corners = shifted(start, [n.x - gx, n.y - gy]);
+                }
+            }
         }
         if response.drag_stopped() {
             self.drag = None;
@@ -2042,9 +2069,11 @@ impl OverheadApp {
         let hovered = pointer
             .filter(|_| self.placing.is_empty())
             .and_then(|p| nearest_corner(&pts, p));
+        let over_outline = hovered.is_none()
+            && pointer.is_some_and(|p| self.placing.is_empty() && inside(&pts, p));
         if self.drag.is_some() || (panning && self.camera_zoom.zoomed()) {
             ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
-        } else if hovered.is_some() {
+        } else if hovered.is_some() || over_outline {
             ui.ctx().set_cursor_icon(CursorIcon::Grab);
         }
 
@@ -2072,6 +2101,13 @@ impl OverheadApp {
                     ACCENT,
                 );
             }
+            // The crop's own size in camera pixels, which the result keeps at native resolution.
+            if let Some((w, h)) = self.frame_size() {
+                let px = self.settings.corners.map(|[x, y]| [(x * w) as f64, (y * h) as f64]);
+                let (w, h) = quad_size(px);
+                let text = pixel_size(w.round() as usize, h.round() as usize);
+                draw_tag(&painter, center.to_pos2(), Align2::CENTER_CENTER, text);
+            }
         } else {
             // The new outline so far, with a rubber band to the pointer.
             let placed: Vec<Pos2> = self
@@ -2093,7 +2129,14 @@ impl OverheadApp {
             }
         }
 
-        let loupe_corner = self.drag.map(|(i, _)| i).or(self.selected_corner);
+        if let Some(frame) = self.pipeline.latest_frame() {
+            draw_size(&painter, rect, img_rect, pixel_size(frame.width, frame.height));
+        }
+
+        let loupe_corner = match self.drag {
+            Some(CropDrag::Corner(i, _)) => Some(i),
+            _ => self.selected_corner,
+        };
         if let Some(i) = loupe_corner {
             let minimap = self.camera_zoom.zoomed().then(|| minimap_rect(rect, size));
             draw_loupe(
@@ -2133,6 +2176,7 @@ impl OverheadApp {
             .draw_overlay(&painter, &tex, rect, img_rect, source_width, idle);
         if let Some(p) = pointer.filter(|p| idle && hovered.is_none() && img_rect.contains(*p)) {
             let text = match self.placing.len() {
+                0 if over_outline => "Drag: move · Right-click: set corner".to_string(),
                 0 => "Right-click: set corner".to_string(),
                 n => format!("Right-click: corner {} of 4 · Esc: cancel", n + 1),
             };
@@ -2208,6 +2252,18 @@ impl OverheadApp {
             Stroke::new(1.0, Color32::from_gray(80)),
             StrokeKind::Outside,
         );
+        if let Some(image) = &source {
+            let mut text = pixel_size(image.width, image.height);
+            if let Task::Done(redrawn) = &self.image_task {
+                // Shown turned along with the result.
+                let [mut w, mut h] = redrawn.size();
+                if self.image_turn.quarter_turns % 2 == 1 {
+                    std::mem::swap(&mut w, &mut h);
+                }
+                text += &format!("\nredrawn {}", pixel_size(w, h));
+            }
+            draw_size(&painter, rect, img_rect, text);
+        }
         if self.frozen {
             painter.text(
                 rect.left_top() + vec2(16.0, 16.0),
@@ -2407,6 +2463,32 @@ fn to_norm(img_rect: Rect, p: Pos2) -> [f32; 2] {
     [n.x.clamp(0.0, 1.0), n.y.clamp(0.0, 1.0)]
 }
 
+/// Whether `pos` lies within the outline through `pts`, which may be concave or crossed.
+fn inside(pts: &[Pos2; 4], pos: Pos2) -> bool {
+    // Even-odd rule: count the edges crossing the ray from `pos` to the right.
+    (0..4)
+        .filter(|&i| {
+            let (a, b) = (pts[i], pts[(i + 1) % 4]);
+            (a.y > pos.y) != (b.y > pos.y)
+                && pos.x < a.x + (pos.y - a.y) / (b.y - a.y) * (b.x - a.x)
+        })
+        .count()
+        % 2
+        == 1
+}
+
+/// `corners` (normalized) moved by `by`, but no further than the image's edges, so the outline
+/// keeps its shape.
+fn shifted(corners: [[f32; 2]; 4], mut by: [f32; 2]) -> [[f32; 2]; 4] {
+    for (axis, d) in by.iter_mut().enumerate() {
+        let lo = corners.iter().map(|c| c[axis]).fold(f32::INFINITY, f32::min);
+        let hi = corners.iter().map(|c| c[axis]).fold(f32::NEG_INFINITY, f32::max);
+        // Not `clamp`, which panics should the corners stick out of the image.
+        *d = d.max(-lo).min(1.0 - hi);
+    }
+    corners.map(|[x, y]| [x + by[0], y + by[1]])
+}
+
 /// The corner handle within grabbing distance of `pos`, the nearest one if several are.
 fn nearest_corner(pts: &[Pos2; 4], pos: Pos2) -> Option<usize> {
     (0..4)
@@ -2444,6 +2526,19 @@ fn draw_tag(painter: &egui::Painter, pos: Pos2, align: Align2, text: String) {
     let rect = align.anchor_size(pos, galley.size() + vec2(8.0, 4.0));
     painter.rect_filled(rect, CornerRadius::same(3), Color32::from_black_alpha(200));
     painter.galley(rect.min + vec2(4.0, 2.0), galley, Color32::WHITE);
+}
+
+/// The pixel size of the picture behind a view, in the bottom left corner of the visible image.
+/// It is only painted, so copying or saving the picture leaves it out.
+fn draw_size(painter: &egui::Painter, view: Rect, img_rect: Rect, text: String) {
+    let visible = img_rect.intersect(view.shrink(VIEW_MARGIN));
+    if visible.is_positive() {
+        draw_tag(painter, visible.left_bottom() + vec2(6.0, -6.0), Align2::LEFT_BOTTOM, text);
+    }
+}
+
+fn pixel_size(width: usize, height: usize) -> String {
+    format!("{width} × {height} px")
 }
 
 /// Darkens the camera image outside the selected quad.
@@ -2659,6 +2754,36 @@ mod tests {
         let clicked = [[0.8, 0.9], [0.2, 0.1], [0.1, 0.8], [0.9, 0.2]];
         let ordered = order_normalized(clicked, vec2(1600.0, 900.0));
         assert_eq!(ordered, [[0.2, 0.1], [0.9, 0.2], [0.8, 0.9], [0.1, 0.8]]);
+    }
+
+    #[test]
+    fn inside_follows_the_outline() {
+        // A dart: concave at its bottom-right corner.
+        let pts = [pos2(0.0, 0.0), pos2(100.0, 0.0), pos2(40.0, 40.0), pos2(0.0, 100.0)];
+        assert!(inside(&pts, pos2(10.0, 10.0)));
+        assert!(inside(&pts, pos2(10.0, 80.0)));
+        assert!(!inside(&pts, pos2(60.0, 60.0)));
+        assert!(!inside(&pts, pos2(-1.0, 10.0)));
+        assert!(!inside(&pts, pos2(10.0, -1.0)));
+    }
+
+    #[test]
+    fn shifted_outline_keeps_its_shape_at_the_edges() {
+        let c = [[0.2, 0.1], [0.9, 0.2], [0.8, 0.9], [0.1, 0.8]];
+        let near = |a: [[f32; 2]; 4], b: [[f32; 2]; 4]| {
+            a.iter()
+                .zip(&b)
+                .all(|(p, q)| (p[0] - q[0]).abs() < 1e-6 && (p[1] - q[1]).abs() < 1e-6)
+        };
+        assert!(near(
+            shifted(c, [0.05, -0.05]),
+            [[0.25, 0.05], [0.95, 0.15], [0.85, 0.85], [0.15, 0.75]]
+        ));
+        // Stops at the right and top edges.
+        assert!(near(
+            shifted(c, [0.5, -0.5]),
+            [[0.3, 0.0], [1.0, 0.1], [0.9, 0.8], [0.2, 0.7]]
+        ));
     }
 
     #[test]

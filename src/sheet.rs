@@ -96,9 +96,8 @@ impl SheetSettings {
 
     /// Output size in pixels for the given corners (TL, TR, BR, BL in source pixels).
     pub fn output_size(&self, quad: [[f64; 2]; 4]) -> (usize, usize) {
-        let dist = |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).hypot(a[1] - b[1]);
-        let quad_w = ((dist(quad[0], quad[1]) + dist(quad[3], quad[2])) / 2.0).max(1.0);
-        let quad_h = ((dist(quad[0], quad[3]) + dist(quad[1], quad[2])) / 2.0).max(1.0);
+        let (quad_w, quad_h) = quad_size(quad);
+        let (quad_w, quad_h) = (quad_w.max(1.0), quad_h.max(1.0));
 
         let short_over_long = match self.paper {
             Paper::FromCorners => None,
@@ -135,6 +134,16 @@ impl SheetSettings {
         let (_, long_mm) = self.paper_mm()?;
         Some(size.0.max(size.1) as f32 / (long_mm / 25.4))
     }
+}
+
+/// Width and height of the area within the corners (TL, TR, BR, BL), each the mean of its two
+/// opposite edges.
+pub fn quad_size(quad: [[f64; 2]; 4]) -> (f64, f64) {
+    let dist = |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).hypot(a[1] - b[1]);
+    (
+        (dist(quad[0], quad[1]) + dist(quad[3], quad[2])) / 2.0,
+        (dist(quad[0], quad[3]) + dist(quad[1], quad[2])) / 2.0,
+    )
 }
 
 #[cfg(test)]

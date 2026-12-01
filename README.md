@@ -118,7 +118,8 @@ For drawing, 15 fps is plenty and halves the work of decoding.
 2. **Sheet & crop**: right-click the four paper corners in the camera view, in any order; the first right-click
    starts a new outline, Esc cancels it. Or press *Detect sheet* for a bright sheet on a darker desk. Drag the corner
    handles (TL, TR, BR, BL) to adjust them, or click a handle and use the arrow keys for pixel-precise placement
-   (Shift = 10 px); a loupe shows the magnified corner. The blue edge becomes the top of the output.
+   (Shift = 10 px); a loupe shows the magnified corner. Drag inside the outline to move it as a whole; its size in
+   camera pixels is shown in its middle. The blue edge becomes the top of the output.
    *Rotate result 90°* / *Mirror result* change the orientation of the result. The paper format (A3–A6, US Letter, square, custom, or free from the
    corners; A4 by default) fixes the aspect ratio so the result isn't stretched.
 3. **Noise reduction**: consecutive frames are averaged (temporal stacking). After the first *N* frames this turns into
@@ -131,8 +132,8 @@ For drawing, 15 fps is plenty and halves the work of decoding.
    its own *Save* (`camera_<timestamp>.png`, full resolution) and *Copy*. *Freeze* (F) stops taking new frames, e.g.
    to tune the enhancement on a fixed image.
 
-**Zoom**: scroll over the camera or the result view to zoom in around the pointer, drag to pan, and double-click to
-see the whole image again. While zoomed in, a minimap in the corner shows where you are; click or drag in it to move
+**Zoom**: scroll over the camera or the result view to zoom in around the pointer, drag to pan (in the camera view
+outside the outline, or with the middle button), and double-click to see the whole image again. While zoomed in, a minimap in the corner shows where you are; click or drag in it to move
 there. Zoomed-in views show the full resolution of the camera and of the result. In *Side by side*, drag the line
 between the two images to give one of them more room; double-click it to center it again.
 
