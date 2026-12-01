@@ -57,8 +57,9 @@ cd overheadcamera
 cargo run --release
 ```
 
-or install it, so that it shows up in the app menu (press Super and type *overhead*) and as the command
-`overheadcamera`:
+The first start adds the app to the app menu, so from then on you can also start it by pressing Super and typing
+*overhead*. That entry starts the program in `target/`; to have a copy that stays put, and the command
+`overheadcamera`, install it:
 
 ```sh
 ./install.sh               # run it again to update
@@ -66,7 +67,7 @@ or install it, so that it shows up in the app menu (press Super and type *overhe
 ```
 
 This puts the program into `~/.local/bin`, an entry into `~/.local/share/applications` and the icon into
-`~/.local/share/icons`. No root rights are needed.
+`~/.local/share/icons`, replacing the entry the first start added. No root rights are needed.
 
 To have the app open whenever you log in, tick *Start when I log in* under *Startup* in the app. This adds
 `~/.config/autostart/overheadcamera.desktop`. It starts the program you ticked it in; `./install.sh` points it at the
@@ -218,6 +219,7 @@ even with 4K input.
 |---|---|
 | `src/main.rs` | window setup |
 | `src/autostart.rs` | start at login (XDG autostart entry) |
+| `src/menu.rs` | app menu entry, added on the first start |
 | `src/app.rs` | egui UI |
 | `src/camera.rs` | device/mode discovery, capture thread, camera controls |
 | `src/rtsp.rs` | phone / RTSP source: RTSP session, H.264 decoding, reconnects |

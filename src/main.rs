@@ -7,6 +7,7 @@ mod detect;
 mod enhance;
 mod img;
 mod inference;
+mod menu;
 mod pipeline;
 mod rtsp;
 mod sheet;
@@ -27,6 +28,15 @@ fn main() -> eframe::Result {
         let _ = rayon::ThreadPoolBuilder::new()
             .num_threads(cpus.min(MAX_WORKERS))
             .build_global();
+    }
+
+    match menu::add_if_missing() {
+        Ok(Some(entry)) => println!(
+            "Added Overhead Camera to the app menu ({}): press Super and type \"overhead\".",
+            entry.display()
+        ),
+        Ok(None) => {}
+        Err(e) => eprintln!("Could not add Overhead Camera to the app menu: {e}"),
     }
 
     let options = eframe::NativeOptions {

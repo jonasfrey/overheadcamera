@@ -3,8 +3,8 @@
 
 use std::path::{Path, PathBuf};
 
-/// The app's desktop entry. `install.sh` puts it into the app menu; its `Exec` line is replaced by
-/// the path of the program.
+/// The app's desktop entry. `install.sh` and `menu` put it into the app menu; its `Exec` line is
+/// replaced by the path of the program.
 const DESKTOP_ENTRY: &str = include_str!("../assets/overheadcamera.desktop");
 
 /// `~/.config/autostart/overheadcamera.desktop`.
@@ -47,7 +47,7 @@ pub fn program() -> Result<PathBuf, String> {
     })
 }
 
-fn desktop_entry(exe: &Path) -> String {
+pub fn desktop_entry(exe: &Path) -> String {
     DESKTOP_ENTRY
         .lines()
         .map(|line| {
